@@ -2821,7 +2821,7 @@ test "Android Bionic ABI blocker facts and linker hints preserve other target be
     for unrelated in ["ld.lld: error: undefined symbol: dlinfo_helper", "ld.lld: error: undefined symbol: DLINFO",
                       "my-object: note: ld.lld: error: undefined symbol: dlinfo",
                       "warning: ld.lld: error: undefined symbol: dlinfo", "ld.lld: error: undefined symbol: missing_user"] {
-        assert cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit { stderr: unrelated, target: Option.Some(t) }) is Option.None
+        assert cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit { stderr: unrelated.clone(), target: Option.Some(t) }) is Option.None
     }
     let missing_ndk = cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit {
         stderr: "ld.lld: error: unable to find library -lc\nld.lld: error: undefined symbol: dlinfo", target: Option.Some(t),
