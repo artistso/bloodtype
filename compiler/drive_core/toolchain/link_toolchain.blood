@@ -746,6 +746,36 @@ priv fn stderr_is_missing_android_ndk(stderr: str) -> bool {
     false
 }
 
+/// Explain only exact ld.lld missing-symbol diagnostics for the receipt-backed Bionic table.
+/// Run after missing-NDK checks so a genuinely absent sysroot is still diagnosed first.
+/// No symbol is synthesized and no user-defined link symbol is rejected before the real link.
+priv fn stderr_android_bionic_hint(stderr: str, target: Target) -> Option<str> {
+    let profile = target.profile()
+    let .Some(api) = profile.bionic_api_floor() else { return .None }
+    let notes: Vec<str> = []
+    let seen = Set.new<str>()
+    for raw_line in std.text.split(stderr, "\n") {
+        let line = raw_line.trim()
+        let prefix = if line.starts_with("ld.lld: error: undefined symbol: ") {
+            "ld.lld: error: undefined symbol: "
+        } else if line.starts_with("ld.lld.exe: error: undefined symbol: ") {
+            "ld.lld.exe: error: undefined symbol: "
+        } else {
+            continue
+        }
+        let symbol = line[prefix.len()..line.len()].trim()
+        let .Some(blocker) = profile.bionic_abi_blocker(symbol) else { continue }
+        if !seen.insert(symbol.clone()) { continue }
+        let detail: str = match blocker {
+            .RequiresApi { min_api } => "$symbol (Bionic libc API $min_api+)",
+            .NotPublic => "$symbol (not exported by public Android NDK libc/libdl)",
+        }
+        notes.push(move detail)
+    }
+    if notes.len() == 0u64 { return .None }
+    .Some("hint: Android Bionic canonical API $api (`${target.triple()}`) does not provide: ${std.text.join(notes, "; ")}. Use a real target-specific fallback or explicitly disable the unsupported backend. This release canonicalizes explicit Android API suffixes to API $api; changing only the target spelling does not raise the link API.")
+}
+
 /// Whether `stderr` indicates missing or inactive macOS Xcode Command Line Tools.
 priv fn stderr_is_missing_macos_clt(stderr: str) -> bool {
     stderr.contains("xcode-select") || stderr.contains("no developer tools were found") || stderr.contains("invalid active developer path") || stderr.contains("xcrun: error")
@@ -1068,6 +1098,7 @@ priv fn cc_prereq_hint_for(
                 if stderr_is_missing_android_ndk(stderr) {
                     return .Some("hint: building for Android (`${t.triple()}`) requires the Android NDK (API 28+ Clang and `ld.lld`). Install the Android NDK and set `ANDROID_NDK_HOME` or `ANDROID_HOME`, or point `BLOOD_CC` at the NDK `clang`.")
                 }
+                if stderr_android_bionic_hint(stderr, t) is .Some(hint) { return .Some(hint) }
                 if !link_prog_is_wasm_ld(cc_prog) && stderr_is_pgo_profile_mismatch(stderr) {
                     return .Some(pgo_profile_mismatch_hint(cc_prog, resolved_cc, clang_major, cc_is_apple, os))
                 }

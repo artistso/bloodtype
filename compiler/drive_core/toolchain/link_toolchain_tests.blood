@@ -2795,3 +2795,36 @@ test "cc_prereq_hint matches Linux glibc artifacts by basename and gates skippin
         ) ?? "").contains("BLOOD_CC")
     }
 }
+
+test "Android Bionic ABI blocker facts and linker hints preserve other target behavior" {
+    let t = Target.parse("aarch64-linux-android34")?
+    assert t == ANDROID_ARM64
+    assert t.triple() == "aarch64-unknown-linux-android28"
+    let p = t.profile()
+    assert p.bionic_api_floor() == Option.Some(28u32)
+    assert p.bionic_abi_blocker("copy_file_range") == Option.Some(compiler.BionicAbiBlocker.RequiresApi { min_api: 34u32 })
+    assert p.bionic_abi_blocker("getloadavg") == Option.Some(compiler.BionicAbiBlocker.RequiresApi { min_api: 29u32 })
+    assert p.bionic_abi_blocker("memfd_create") == Option.Some(compiler.BionicAbiBlocker.RequiresApi { min_api: 30u32 })
+    assert p.bionic_abi_blocker("dlinfo") == Option.Some(compiler.BionicAbiBlocker.NotPublic)
+    assert p.bionic_abi_blocker("dlinfo_helper") is Option.None
+    assert p.bionic_abi_blocker("DLINFO") is Option.None
+    let stderr = "ld.lld: error: undefined symbol: copy_file_range\nld.lld: error: undefined symbol: getloadavg\nld.lld: error: undefined symbol: memfd_create\nld.lld: error: undefined symbol: dlinfo\nld.lld: error: undefined symbol: dlinfo\nld.lld: error: undefined symbol: user_defined_name"
+    let expected = "hint: Android Bionic canonical API 28 (`aarch64-unknown-linux-android28`) does not provide: copy_file_range (Bionic libc API 34+); getloadavg (Bionic libc API 29+); memfd_create (Bionic libc API 30+); dlinfo (not exported by public Android NDK libc/libdl). Use a real target-specific fallback or explicitly disable the unsupported backend. This release canonicalizes explicit Android API suffixes to API 28; changing only the target spelling does not raise the link API."
+    assert cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit { stderr: stderr.clone(), target: Option.Some(t) }) == Option.Some(expected)
+    assert cc_prereq_hint("C:\\ndk\\bin\\clang.exe", .Windows, CcFailure.Exit { stderr: "ld.lld.exe: error: undefined symbol: dlinfo", target: Option.Some(t) }) is Option.Some
+    for other in [LINUX_X64, LINUX_ARM64, LINUX_ARM64_MUSL, MACOS_ARM64] {
+        assert other.profile().bionic_api_floor() is Option.None
+        assert other.profile().bionic_abi_blocker("dlinfo") is Option.None
+        assert other.profile().bionic_abi_blocker("copy_file_range") is Option.None
+        assert cc_prereq_hint("clang", .Linux, CcFailure.Exit { stderr: stderr.clone(), target: Option.Some(other) }) is Option.None
+    }
+    for unrelated in ["ld.lld: error: undefined symbol: dlinfo_helper", "ld.lld: error: undefined symbol: DLINFO",
+                      "my-object: note: ld.lld: error: undefined symbol: dlinfo",
+                      "warning: ld.lld: error: undefined symbol: dlinfo", "ld.lld: error: undefined symbol: missing_user"] {
+        assert cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit { stderr: unrelated, target: Option.Some(t) }) is Option.None
+    }
+    let missing_ndk = cc_prereq_hint("/ndk/bin/clang", .Linux, CcFailure.Exit {
+        stderr: "ld.lld: error: unable to find library -lc\nld.lld: error: undefined symbol: dlinfo", target: Option.Some(t),
+    }) ?? ""
+    assert missing_ndk.contains("ANDROID_NDK_HOME")
+}

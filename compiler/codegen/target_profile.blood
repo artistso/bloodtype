@@ -715,6 +715,35 @@ priv fn triple_os_with_unknown(part: str) -> Option<TargetOsKind> {
 /// Minimum supported Android API level.
 priv const ANDROID_MIN_API: u32 = 28u32
 
+/// Known native-link blockers in the public Android NDK ABI for Blood's canonical target.
+/// This is deliberately a small receipt-backed table, not a complete symbol availability map.
+@derive(std.Eq, std.Show, Copy)
+pub enum BionicAbiBlocker {
+    RequiresApi { min_api: u32 },
+    NotPublic,
+}
+
+/// Canonical Android API floor of the current target profile. The current triple parser
+/// accepts numeric Android API suffixes >=28 but canonicalizes the machine profile to API 28.
+/// Do not infer a higher effective API from the caller's original spelling.
+pub fn TargetProfile.bionic_api_floor(p: TargetProfile) -> Option<u32> {
+    if p.os is .Android { .Some(ANDROID_MIN_API) } else { .None }
+}
+
+/// Classifies a known Bionic system symbol only for the Android profile, not GNU/musl Linux or
+/// any other target. A missing result means not classified as an ABI blocker, NOT that an
+/// arbitrary symbol is available. NDK r27d stub exports and independent AArch64 links were
+/// checked at API 28/29/30/34; see docs/android-bionic-port-plan.md.
+pub fn TargetProfile.bionic_abi_blocker(p: TargetProfile, symbol: str) -> Option<BionicAbiBlocker> {
+    let .Some(api) = p.bionic_api_floor() else { return .None }
+    if symbol == "dlinfo" { return .Some(.NotPublic) }
+    let min_api: u32 = if symbol == "copy_file_range" { 34u32 }
+        else if symbol == "getloadavg" { 29u32 }
+        else if symbol == "memfd_create" { 30u32 }
+        else { return .None };
+    if api < min_api { .Some(.RequiresApi { min_api }) } else { .None }
+}
+
 /// Whether `part` is `"android"` (defaulting to API 28) or `"android<digits>"` with an integer
 /// API level fitting in `u32` and meeting [[ANDROID_MIN_API]] (no dotted suffixes).
 priv fn triple_is_android_env(part: str) -> bool {

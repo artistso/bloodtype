@@ -1,0 +1,55 @@
+name: Artistso Bionic capability diagnostics
+on:
+  push:
+    branches: ['cursor/dot-bionic-capability-v024-20261228']
+    paths: ['compiler/codegen/target_profile.blood', 'compiler/drive_core/toolchain/link_toolchain.blood', 'compiler/drive_core/toolchain/link_toolchain_tests.blood', '.github/workflows/artistso-bionic-capability-test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned Blood 0.0.24 seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood-0.0.24-linux-x86_64.tar.gz"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 20 --max-time 90 \
+            --output "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/blood-0.0.24"
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain" --no-same-owner --no-same-permissions
+          chmod +x "$toolchain/blood"
+          BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Focused Bionic blocker regression (no compiler self-build)
+        shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+          BLOOD_CALLS: 'off'
+          BLOOD_STD_STORE: '0'
+          BLOOD_JOBS: '2'
+          BLOOD_THREADS: '2'
+        run: |
+          set -euo pipefail
+          mkdir -p bionic-test-receipt
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/bootstrap-ws"
+          cd "$RUNNER_TEMP/bootstrap-ws"
+          timeout --kill-after=15s 5m blood --db "$RUNNER_TEMP/bionic-test-db" test -k "Android Bionic ABI blocker facts" compiler/drive_core/toolchain/link_toolchain_tests.blood 2>&1 | tee "$GITHUB_WORKSPACE/bionic-test-receipt/test.log"
+          grep -Eq 'picked=1 executed=1 passed=1 failed=0' "$GITHUB_WORKSPACE/bionic-test-receipt/test.log"
+      - name: Save focused test evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: artistso-bionic-abi-test-receipt
+          path: bionic-test-receipt/
+          if-no-files-found: warn
+          retention-days: 14
