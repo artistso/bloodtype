@@ -1,0 +1,336 @@
+name: Plasma IV Preview 0.6.9 compiler artifact APK bridge
+
+on:
+  push:
+    branches: ['cursor/dot-compiler-apk-bridge-20261229']
+    paths: ['.github/workflows/artistso-plasma-preview069-bridge.yml']
+
+# The default same-repo token may read the pinned artifact and public sources only.
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  reading-flow:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: plasma
+    steps:
+      - name: Checkout exact reviewed public Plasma preview069 source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: artistso/Plasma-browser
+          ref: 85ab40b9c9c2a6c0a98d16dfb60490704fd5db54
+          path: plasma
+          persist-credentials: false
+      - name: Verify Plasma source pin
+        run: test "$(git rev-parse HEAD)" = "85ab40b9c9c2a6c0a98d16dfb60490704fd5db54"
+      - name: Check exact packaged JavaScript syntax
+        run: |
+          node --check android/app/src/main/assets/reading-flow-enter.js
+          node --check android/app/src/main/assets/reading-flow-exit.js
+      - name: Run offline synthetic browser checks
+        run: python3 tools/reading_flow/test_browser.py
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: plasma
+    steps:
+      - name: Checkout exact reviewed public Plasma preview069 source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: artistso/Plasma-browser
+          ref: 85ab40b9c9c2a6c0a98d16dfb60490704fd5db54
+          path: plasma
+          persist-credentials: false
+      - name: Verify Plasma source pin
+        run: test "$(git rev-parse HEAD)" = "85ab40b9c9c2a6c0a98d16dfb60490704fd5db54"
+
+      - name: Retrieve only exact approved compiler artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/compiler-candidate.zip"
+          curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --retry 1 \
+            --connect-timeout 15 --max-time 90 --max-filesize 23646776 \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            --output "$archive" https://api.github.com/repos/artistso/bloodtype/actions/artifacts/18113856904/zip
+          test "$(stat --printf='%s' "$archive")" = 23646776
+          echo "5e432163381572765e92ebcb83b87a12283dc498037f348e2d4b9f920d3353e8  $archive" | sha256sum -c
+          unset GH_TOKEN
+          echo "COMPILER_ARTIFACT_ZIP=$archive" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # v4 no longer installs the removed `tools` package. v3 still defaults to it
+      # and fails with "Failed to find package 'tools'".
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+
+      - name: Install SDK packages
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          echo "sdk.dir=${ANDROID_SDK_ROOT:-$ANDROID_HOME}" > android/local.properties
+
+      - name: Checkout pinned DNA source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: artistso/Blood-DNA
+          ref: 868f97de728c09816c1563de6e7eca8052763163
+          path: plasma/.iv-dna
+          persist-credentials: false
+
+      - name: Checkout pinned RNA source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: artistso/Blood-RNA
+          ref: 4e7deb308896fcaf5f4f59b63d909a589856f9b1
+          path: plasma/.iv-rna
+          persist-credentials: false
+
+      - name: Verify source pins and staging tests
+        run: |
+          cmp .iv-rna/runtime/src/main/java/com/artistso/blood/rna/BloodRuntime.java android/app/src/main/java/com/artistso/blood/rna/BloodRuntime.java
+          cmp .iv-rna/LICENSE android/app/src/main/assets/blood/notices/RNA-LICENSE.txt
+          bash .iv-rna/scripts/test-runtime.sh
+          python3 -m unittest discover -s tools/plasma_iv -v
+
+      # This source branch intentionally has no push CI. The same-repository
+      # bloodtype read-only artifact workflow supplies COMPILER_ARTIFACT_ZIP.
+      - name: Stage exact cross-linked full compiler (no execution)
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${COMPILER_ARTIFACT_ZIP:?Expected exact bloodtype candidate artifact ZIP from approved read-only CI}"
+          python3 tools/plasma_iv/stage_compiler_proof.py stage "$COMPILER_ARTIFACT_ZIP" android/app/build/generated/plasmaCompiler
+
+      - name: Install pinned Blood 0.0.24 and Android NDK r27d
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood-0.0.24-linux-x86_64.tar.gz"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --retry 3 --connect-timeout 30 --max-time 300 --output "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/blood-0.0.24"
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain" --no-same-owner --no-same-permissions
+          test -s "$toolchain/std-store/sysroot.k2"
+          chmod +x "$toolchain/blood"
+          BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+          ndk="$ANDROID_HOME/ndk/27.3.13750724"
+          if [ ! -f "$ndk/source.properties" ]; then sdkmanager 'ndk;27.3.13750724'; fi
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+
+      - name: Build DNA proof and stage into Plasma IV
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd .iv-dna && python3 -m unittest discover -s tests -v && scripts/build-android-hello.sh)
+          python3 tools/plasma_iv/stage_plasma_iv.py stage .iv-dna/out/android-arm64 android/app/build/generated/plasmaIv
+
+      - name: Checkout pinned llama.cpp source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 4762ad7316dcdec20016ab5985fb46a27902204d
+          path: plasma/.iv-llama
+          persist-credentials: false
+
+      - name: Cross-build Android ARM64 local-inference JNI
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C .iv-llama rev-parse HEAD)" = 4762ad7316dcdec20016ab5985fb46a27902204d
+          cmake -S modules/plasma-ai/native -B "$RUNNER_TEMP/plasma-ai-android" -G Ninja \
+            -DLLAMA_SOURCE_DIR="$PWD/.iv-llama" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DANDROID_STL=c++_static -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+          cmake --build "$RUNNER_TEMP/plasma-ai-android" --target plasma_ai_proof -j 3
+          target=android/app/build/generated/plasmaAi
+          mkdir -p "$target/jniLibs/arm64-v8a" "$target/assets/plasma-ai/notices"
+          cp "$RUNNER_TEMP/plasma-ai-android/libplasma_ai_proof.so" "$target/jniLibs/arm64-v8a/"
+          cp .iv-llama/LICENSE "$target/assets/plasma-ai/notices/llama.cpp-LICENSE.txt"
+          printf 'llama.cpp b6000 / 4762ad7316dcdec20016ab5985fb46a27902204d\nhttps://github.com/ggml-org/llama.cpp\nQwen model not bundled; separately licensed Apache-2.0.\n' > "$target/assets/plasma-ai/notices/NOTICE.txt"
+          reader="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          library="$target/jniLibs/arm64-v8a/libplasma_ai_proof.so"
+          "$reader" -h -l -d -Ws "$library" > "$RUNNER_TEMP/plasma-ai-elf.txt"
+          grep 'AArch64' "$RUNNER_TEMP/plasma-ai-elf.txt"
+          grep 'Java_com_plasmabrowser_app_ai_PlasmaAiNativeProof_nativeRun' "$RUNNER_TEMP/plasma-ai-elf.txt"
+          grep 'Java_com_plasmabrowser_app_ai_PlasmaAiNativeProof_nativeVersion' "$RUNNER_TEMP/plasma-ai-elf.txt"
+          if grep 'NEEDED.*\(libcurl\|libllama\|libggml\|libc++_shared\)' "$RUNNER_TEMP/plasma-ai-elf.txt"; then exit 1; fi
+          sha256sum "$library"
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+
+      - name: Make Gradle wrapper executable
+        working-directory: plasma/android
+        run: chmod +x gradlew
+
+      - name: Unit tests
+        working-directory: plasma/android
+        run: ./gradlew -PplasmaPreviewTests=true testPreviewUnitTest --stacktrace
+
+      - name: Verify actual local model import tests ran
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report = Path("android/app/build/test-results/testPreviewUnitTest/TEST-com.plasmabrowser.app.ai.PinnedModelStoreTest.xml")
+          suite = ET.parse(report).getroot()
+          assert int(suite.attrib["tests"]) >= 14, suite.attrib
+          assert all(int(suite.attrib.get(k, "0")) == 0 for k in ("failures", "errors", "skipped")), suite.attrib
+          print("PinnedModelStoreTest:", suite.attrib["tests"], "tests passed; synthetic fixtures only")
+          variant = ET.parse(Path("android/app/build/test-results/testPreviewUnitTest/TEST-com.plasmabrowser.app.PreviewVariantContractTest.xml")).getroot()
+          assert int(variant.attrib["tests"]) == 1, variant.attrib
+          assert all(int(variant.attrib.get(k, "0")) == 0 for k in ("failures", "errors", "skipped")), variant.attrib
+          print("PreviewVariantContractTest: isolated variant identity passed")
+          compiler = ET.parse(Path("android/app/build/test-results/testPreviewUnitTest/TEST-com.plasmabrowser.app.compiler.CompilerVersionProofTest.xml")).getroot()
+          assert int(compiler.attrib["tests"]) >= 9, compiler.attrib
+          assert all(int(compiler.attrib.get(k, "0")) == 0 for k in ("failures", "errors", "skipped")), compiler.attrib
+          print("CompilerVersionProofTest:", compiler.attrib["tests"], "tests passed; exact staged ELF verified, host subprocess fixtures only")
+          PY
+
+      - name: Assemble matched app and instrumentation APKs
+        working-directory: plasma/android
+        run: ./gradlew -PplasmaPreviewTests=true assemblePreview assemblePreviewAndroidTest --stacktrace
+
+      - name: Verify APK
+        working-directory: plasma/android
+        run: |
+          APK=app/build/outputs/apk/preview/app-preview.apk
+          test -s "$APK"
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          apk = "app/build/outputs/apk/preview/app-preview.apk"
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None
+              names = z.namelist()
+              assert "AndroidManifest.xml" in names
+              assert any(n.endswith(".dex") for n in names)
+              for asset in ("reading-flow-enter.js", "reading-flow-exit.js"):
+                  assert z.read("assets/" + asset) == Path("app/src/main/assets/" + asset).read_bytes()
+          print("APK structure ok")
+          PY
+
+      - name: Verify separate application ID, launcher label, shortcut and instrument target
+        working-directory: plasma/android
+        shell: bash
+        run: |
+          set -euo pipefail
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          APP=app/build/outputs/apk/preview/app-preview.apk
+          TEST=app/build/outputs/apk/androidTest/preview/app-preview-androidTest.apk
+          "$AAPT" dump badging "$APP" > "$RUNNER_TEMP/preview-badging.txt"
+          "$AAPT" dump badging "$TEST" > "$RUNNER_TEMP/preview-test-badging.txt"
+          "$AAPT" dump xmltree "$APP" AndroidManifest.xml > "$RUNNER_TEMP/preview-manifest.txt"
+          "$AAPT" dump xmltree "$TEST" AndroidManifest.xml > "$RUNNER_TEMP/preview-test-manifest.txt"
+          "$AAPT" dump xmltree "$APP" res/xml/shortcuts.xml > "$RUNNER_TEMP/preview-shortcuts.txt"
+          grep -F "package: name='com.plasmabrowser.app.preview069'" "$RUNNER_TEMP/preview-badging.txt"
+          grep -F "application-label:'Plasma IV Preview 0.6.9'" "$RUNNER_TEMP/preview-badging.txt"
+          grep -F "launchable-activity: name='com.plasmabrowser.app.MainActivity'" "$RUNNER_TEMP/preview-badging.txt"
+          grep -F "package: name='com.plasmabrowser.app.preview069.test'" "$RUNNER_TEMP/preview-test-badging.txt"
+          grep 'android:targetPackage' "$RUNNER_TEMP/preview-test-manifest.txt" | grep -F '"com.plasmabrowser.app.preview069"'
+          grep 'android:targetPackage' "$RUNNER_TEMP/preview-shortcuts.txt" | grep -F '"com.plasmabrowser.app.preview069"'
+          grep 'android:allowBackup' "$RUNNER_TEMP/preview-manifest.txt" | grep -E '0x0($| )'
+          grep 'android:authorities' "$RUNNER_TEMP/preview-manifest.txt" | grep -F '"com.plasmabrowser.app.preview069.androidx-startup"'
+          if grep 'android:authorities' "$RUNNER_TEMP/preview-manifest.txt" | grep -Eq '"com\.plasmabrowser\.app(\.preview068)?\.androidx-startup"'; then
+            echo "Preview provider authority conflicts with existing app"; exit 1
+          fi
+          grep 'android:extractNativeLibs' "$RUNNER_TEMP/preview-manifest.txt" | grep -E '0xffffffff($| )'
+          if grep -qE 'android:sharedUserId|android.intent.category.BROWSABLE' "$RUNNER_TEMP/preview-manifest.txt"; then
+            echo "Preview must not share UID or register as a default browser"
+            exit 1
+          fi
+          python3 - "$TEST" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              dex = [z.read(n) for n in z.namelist() if n.endswith(".dex")]
+              for name in ("PreviewIsolationTest", "PlasmaAiForgeUiTest", "BundledBloodProofTest", "ForgeCompilerVersionProofTest"):
+                  assert any(("Lcom/plasmabrowser/app/" + name + ";").encode() in d for d in dex), name
+          print("Preview isolation, Forge AI, Blood hello, and compiler-version tests compiled")
+          PY
+
+      - name: Verify bundled DNA bytes and notices in APK
+        run: |
+          python3 tools/plasma_iv/stage_plasma_iv.py verify-apk android/app/build/outputs/apk/preview/app-preview.apk .iv-dna/out/android-arm64
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree android/app/build/outputs/apk/preview/app-preview.apk AndroidManifest.xml | grep 'extractNativeLibs'
+
+      - name: Verify packaged full compiler candidate and all exact upstream notices
+        run: |
+          python3 tools/plasma_iv/stage_compiler_proof.py verify-apk android/app/build/outputs/apk/preview/app-preview.apk "$COMPILER_ARTIFACT_ZIP"
+
+      - name: Verify exact native inference bytes and notices packaged; no model bundled
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, zipfile
+          root = pathlib.Path("android/app/build/generated/plasmaAi")
+          library = "lib/arm64-v8a/libplasma_ai_proof.so"
+          with zipfile.ZipFile("android/app/build/outputs/apk/preview/app-preview.apk") as z:
+              assert z.read(library) == (root / "jniLibs/arm64-v8a/libplasma_ai_proof.so").read_bytes()
+              assert z.read("assets/plasma-ai/notices/llama.cpp-LICENSE.txt") == pathlib.Path(".iv-llama/LICENSE").read_bytes()
+              assert not any(n.endswith(".gguf") for n in z.namelist())
+              print("Exact Android JNI SHA256", hashlib.sha256(z.read(library)).hexdigest())
+          PY
+
+      - name: Verify matched instrumentation APK and record provenance
+        working-directory: plasma/android
+        run: |
+          set -euo pipefail
+          APP=app/build/outputs/apk/preview/app-preview.apk
+          TEST=app/build/outputs/apk/androidTest/preview/app-preview-androidTest.apk
+          test -s "$APP"
+          test -s "$TEST"
+          python3 - "$TEST" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None
+              assert "AndroidManifest.xml" in z.namelist()
+              assert any(n.endswith(".dex") for n in z.namelist())
+          PY
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APP" > "$RUNNER_TEMP/plasma-app-signature.txt"
+          "$APKSIGNER" verify --print-certs "$TEST" > "$RUNNER_TEMP/plasma-test-signature.txt"
+          grep 'certificate SHA-256 digest' "$RUNNER_TEMP/plasma-app-signature.txt" > "$RUNNER_TEMP/plasma-app-cert.txt"
+          grep 'certificate SHA-256 digest' "$RUNNER_TEMP/plasma-test-signature.txt" > "$RUNNER_TEMP/plasma-test-cert.txt"
+          cmp "$RUNNER_TEMP/plasma-app-cert.txt" "$RUNNER_TEMP/plasma-test-cert.txt"
+          sha256sum "$APP" "$TEST" > device-proof-sha256.txt
+          source_commit="$(git rev-parse HEAD)"
+          test "$source_commit" = "85ab40b9c9c2a6c0a98d16dfb60490704fd5db54"
+          printf 'commit=%s\nplasma_source_repo=artistso/Plasma-browser\nplasma_source=%s\nbridge_commit=%s\nbridge_run_id=%s\ncompiler_source=502d8667be1ac2c0f7a66bf3a992e948cf0c14f5\ncompiler_artifact=18113856904\ncompiler_sha256=06e8af92305215997b258593bc3aaa1e49263d726cea8b0314e2b7b2346eea8c\napplication_id=com.plasmabrowser.app.preview069\nlabel=Plasma IV Preview 0.6.9\nexecution=NOT_RUN\n' "$source_commit" "$source_commit" "$GITHUB_SHA" "$GITHUB_RUN_ID" > device-proof-build.txt
+          cat "$RUNNER_TEMP/plasma-app-cert.txt" >> device-proof-build.txt
+          cat device-proof-sha256.txt device-proof-build.txt
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plasma-iv-preview-069-device-proof-pair
+          path: |
+            plasma/android/app/build/outputs/apk/preview/app-preview.apk
+            plasma/android/app/build/outputs/apk/androidTest/preview/app-preview-androidTest.apk
+            plasma/android/device-proof-sha256.txt
+            plasma/android/device-proof-build.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: plasma-iv-preview-069
+          path: plasma/android/app/build/outputs/apk/preview/app-preview.apk
+          if-no-files-found: error
+          retention-days: 14
