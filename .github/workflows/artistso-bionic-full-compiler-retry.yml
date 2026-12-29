@@ -1,0 +1,117 @@
+name: Artistso Bionic compiler single monitored retry
+on:
+  push:
+    branches: ['cursor/dot-bionic-native-backends-20261228']
+    paths: ['.github/workflows/artistso-bionic-full-compiler-retry.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  experimental-cross-link:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          ref: 502d8667be1ac2c0f7a66bf3a992e948cf0c14f5
+      - name: Verify preflight-reviewed source, seed and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "502d8667be1ac2c0f7a66bf3a992e948cf0c14f5"
+          archive="$RUNNER_TEMP/blood-0.0.24-linux-x86_64.tar.gz"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 20 --max-time 90 \
+            --output "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/blood-0.0.24"
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain" --no-same-owner --no-same-permissions
+          chmod +x "$toolchain/blood"
+          BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+          ndk="${ANDROID_HOME:?}/ndk/27.3.13750724"
+          test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.3\.13750724[[:space:]]*$' "$ndk/source.properties"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+      - name: One monitored 14-minute retry (not device execution)
+        shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+          BLOOD_CALLS: 'off'
+          BLOOD_STD_STORE: '0'
+          BLOOD_JOBS: '2'
+          BLOOD_THREADS: '2'
+          LC_ALL: C
+          SOURCE_DATE_EPOCH: '0'
+        run: |
+          set -euo pipefail
+          output="$GITHUB_WORKSPACE/bionic-compiler-receipt"
+          candidate="$RUNNER_TEMP/blood-android-arm64-candidate"
+          mkdir -p "$output"
+          printf 'preflight_source=502d8667be1ac2c0f7a66bf3a992e948cf0c14f5\npreflight_run=52443773856\nsource=%s\nprevious_timeout_run=52444453758\nseed=0.0.24\nndk=27.3.13750724\ntarget=android-arm64\nentry=blood.drive.main\ndevice_execution=not_attempted\n' "$(git rev-parse HEAD)" > "$output/status.txt"
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/bootstrap-ws"
+          unset BLOOD_CC
+          cd "$RUNNER_TEMP/bootstrap-ws"
+          set +e
+          # Fresh standard runner; no restored objects or external cache.
+          /usr/bin/time -v timeout --kill-after=15s 14m blood --db "$RUNNER_TEMP/compiler-db" build --target android-arm64 blood.drive.main -o "$candidate" > "$output/build.log" 2>&1 &
+          build_pid=$!
+          while kill -0 "$build_pid" 2>/dev/null; do
+            {
+              printf '\n%s\n' "$(date -u +%FT%TZ)"
+              objdir="$HOME/.cache/blood/objs"
+              if test -d "$objdir"; then
+                printf 'object_count='
+                find "$objdir" -maxdepth 1 -type f -name '*.o' | wc -l
+                du -sb "$objdir"
+              else
+                printf 'object_count=0\n'
+              fi
+              if test -d "$RUNNER_TEMP/compiler-db"; then du -sb "$RUNNER_TEMP/compiler-db"; fi
+              ps -e -o pid,ppid,stat,etime,time,rss,comm | awk '$7 ~ /^(blood|clang|ld\.lld|timeout|time)$/'
+              tail -n 3 "$output/build.log"
+            } | tee -a "$output/progress.log"
+            sleep 30
+          done
+          wait "$build_pid"
+          rc=$?
+          set -e
+          printf 'cross_link_exit_code=%s\n' "$rc" >> "$output/status.txt"
+          tail -n 120 "$output/build.log"
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          file "$candidate" > "$output/elf.txt"
+          readelf -h -l -d "$candidate" >> "$output/elf.txt"
+          readelf --dyn-syms --wide "$candidate" > "$output/dyn-syms.txt"
+          grep -q 'Machine:.*AArch64' "$output/elf.txt"
+          grep -q 'Type:.*DYN' "$output/elf.txt"
+          grep -q 'Requesting program interpreter: /system/bin/linker64' "$output/elf.txt"
+          ! grep -E 'UND[[:space:]]+(copy_file_range|getloadavg|memfd_create|dlinfo)(@|$)' "$output/dyn-syms.txt"
+          printf 'elf_validation=passed\n' >> "$output/status.txt"
+          sha256sum "$candidate" >> "$output/status.txt"
+          stat --printf='compiler_size_bytes=%s\n' "$candidate" >> "$output/status.txt"
+          cat "$output/status.txt"
+          if [ "$(stat --printf='%s' "$candidate")" -le 134217728 ]; then
+            mkdir -p "$GITHUB_WORKSPACE/compiler-candidate"
+            cp "$candidate" "$output/status.txt" "$output/elf.txt" "$output/dyn-syms.txt" "$GITHUB_WORKSPACE/compiler-candidate/"
+            cp "$GITHUB_WORKSPACE/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$GITHUB_WORKSPACE/compiler-candidate/"
+          fi
+      - name: Upload diagnostic receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bionic-compiler-monitored-retry-receipt
+          path: bionic-compiler-receipt/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload validated link-only candidate
+        if: ${{ success() && hashFiles('compiler-candidate/blood-android-arm64-candidate') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-android-arm64-link-only-retry-candidate
+          path: compiler-candidate/
+          if-no-files-found: error
+          retention-days: 14
