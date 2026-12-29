@@ -1,0 +1,79 @@
+name: Artistso compiler artifact read-only bridge proof
+on:
+  push:
+    branches: ['cursor/dot-compiler-apk-bridge-20261229']
+    paths: ['.github/workflows/artistso-compiler-artifact-bridge.yml']
+
+# Ephemeral default same-repo token only; no configured secret or write permission.
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read exact candidate archive and validate root members
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/compiler-candidate.zip"
+          mkdir -p compiler-artifact-receipt "$RUNNER_TEMP/compiler-proof"
+          # Same-repository artifact API. Do not use location-trusted or print redirect URL/token.
+          curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --location --retry 1 \
+            --connect-timeout 15 --max-time 90 --max-filesize 23646776 \
+            -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'X-GitHub-Api-Version: 2022-11-28' \
+            --output "$archive" https://api.github.com/repos/artistso/bloodtype/actions/artifacts/18113856904/zip
+          test "$(stat --printf='%s' "$archive")" = 23646776
+          echo "5e432163381572765e92ebcb83b87a12283dc498037f348e2d4b9f920d3353e8  $archive" | sha256sum -c | tee compiler-artifact-receipt/archive-integrity.txt
+          unset GH_TOKEN
+          export ARCHIVE="$archive"
+          export STAGE="$RUNNER_TEMP/compiler-proof"
+          python3 - <<'PY'
+          import os, pathlib, stat, zipfile
+          expected = {"blood-android-arm64-candidate", "status.txt", "elf.txt",
+                      "dyn-syms.txt", "LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"}
+          with zipfile.ZipFile(os.environ["ARCHIVE"]) as z:
+              infos = z.infolist()
+              assert len(infos) == len(expected)
+              assert {i.filename for i in infos} == expected
+              assert all(not i.is_dir() and not stat.S_ISLNK(i.external_attr >> 16) for i in infos)
+              assert z.getinfo("blood-android-arm64-candidate").file_size == 43261544
+              for info in infos:
+                  if info.filename != "blood-android-arm64-candidate":
+                      assert 0 < info.file_size <= 4 * 1024 * 1024
+                  target = pathlib.Path(os.environ["STAGE"], info.filename)
+                  with z.open(info) as source, open(target, "xb") as dest:
+                      while chunk := source.read(1024 * 1024):
+                          dest.write(chunk)
+                  print(info.filename, info.file_size)
+          PY
+          candidate="$STAGE/blood-android-arm64-candidate"
+          echo "06e8af92305215997b258593bc3aaa1e49263d726cea8b0314e2b7b2346eea8c  $candidate" | sha256sum -c | tee compiler-artifact-receipt/elf-integrity.txt
+          cat "$STAGE/status.txt" | tee compiler-artifact-receipt/status.txt
+          grep -qx 'preflight_source=502d8667be1ac2c0f7a66bf3a992e948cf0c14f5' "$STAGE/status.txt"
+          grep -qx 'source=502d8667be1ac2c0f7a66bf3a992e948cf0c14f5' "$STAGE/status.txt"
+          grep -qx 'cross_link_exit_code=0' "$STAGE/status.txt"
+          grep -qx 'elf_validation=passed' "$STAGE/status.txt"
+          readelf -h -l -d "$candidate" > compiler-artifact-receipt/elf.txt
+          readelf --dyn-syms --wide "$candidate" > compiler-artifact-receipt/dyn-syms.txt
+          grep -Eq 'Machine:.*AArch64' compiler-artifact-receipt/elf.txt
+          grep -Eq 'Type:.*DYN' compiler-artifact-receipt/elf.txt
+          grep -F 'Requesting program interpreter: /system/bin/linker64' compiler-artifact-receipt/elf.txt
+          grep 'NEEDED' compiler-artifact-receipt/elf.txt | tee compiler-artifact-receipt/needed.txt
+          ! grep -E 'UND[[:space:]]+(copy_file_range|getloadavg|memfd_create|dlinfo)(@|$)' compiler-artifact-receipt/dyn-syms.txt
+          sha256sum "$STAGE/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} | tee compiler-artifact-receipt/notices.txt
+          printf 'execution=NOT_RUN\n' >> compiler-artifact-receipt/status.txt
+      - name: Save read-only proof
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-artifact-bridge-receipt
+          path: compiler-artifact-receipt/
+          if-no-files-found: warn
+          retention-days: 14
