@@ -252,7 +252,8 @@ priv shareable extern service PerfSys {
     priv fn read_proc_status(fd: i32, mut buf: ProcStatusBuf, len: u64) -> i64 fails { std.os.Errno } = "read";
     priv fn close_fd(fd: i32) -> i32 = "close";
     priv fn getrusage(who: i32, mut out: CRusage) -> i32 = "getrusage";
-    priv fn getloadavg(mut out: CLoadAvg, nelem: i32) -> i32 = "getloadavg";
+    @target(os: "macos") priv fn getloadavg(mut out: CLoadAvg, nelem: i32) -> i32 = "getloadavg";
+    @target(os: "linux") @indirect priv fn call_getloadavg(fp: u64, mut out: CLoadAvg, nelem: i32) -> i32;
     priv fn getpagesize() -> i32 = "getpagesize";
     priv fn dlsym(handle: u64, name: str) -> u64 = "dlsym";
     priv fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
@@ -613,19 +614,30 @@ pub fn std.perf.wait4_rusage(pid: i32) -> (std.sys.Exit, std.perf.RusageDelta) n
     (std.sys.wait_exit(st.value), std.perf.RusageDelta { peak_rss_bytes: rusage_rss(ru.words[CRUSAGE_MAXRSS_WORD]), minor_faults: ru_u64(ru.words[CRUSAGE_MINFLT_WORD]), major_faults: ru_u64(ru.words[CRUSAGE_MAJFLT_WORD]), voluntary_csw: ru_u64(ru.words[CRUSAGE_NVCSW_WORD]), involuntary_csw: ru_u64(ru.words[CRUSAGE_NIVCSW_WORD]), user_ns, sys_ns })
 }
 
+/// Reads an optional Linux-family getloadavg symbol. Zero means libc has no entry point;
+/// never call a null address or substitute a synthetic load value.
+priv fn linux_loadavg_from_symbol(fp: u64) -> Option<f64> {
+    if !std.os.linux() || fp == 0u64 { return .None }
+    let buf: CLoadAvg = CLoadAvg { vals: [0.0, 0.0, 0.0] }
+    let n: i32 = provide { PerfSys } { PerfSys.call_getloadavg(fp, mut buf, 1i32) }
+    valid_loadavg(n, buf.vals[0])
+}
+
+priv fn valid_loadavg(n: i32, v: f64) -> Option<f64> {
+    if n < 1i32 || !(v >= 0.0) || v == 1.0 / 0.0 { return .None }
+    .Some(v)
+}
+
 /// Returns the host 1-minute load average via POSIX `getloadavg(3)` on Linux and macOS,
-/// or `None` on unsupported targets (Windows, WASM) or when unavailable.
+/// or `None` on unsupported targets (Windows, WASM) or when unavailable (Bionic before API 29).
+/// Resolve the optional Linux-family symbol at run time so links need no newer Bionic export.
 /// Requires `std.os.Libc` so sandboxed packages cannot observe host load.
 pub fn std.perf.host_loadavg_1m() -> Option<f64> needs { std.os.Libc } {
-    if !(std.os.target() is .Linux | .MacOs) {
-        return .None
-    }
+    if std.os.linux() { return linux_loadavg_from_symbol(linux_loadavg_symbol()) }
+    if !(std.os.target() is .MacOs) { return .None }
     let buf: CLoadAvg = CLoadAvg { vals: [0.0, 0.0, 0.0] }
     let n: i32 = provide { PerfSys } { PerfSys.getloadavg(mut buf, 1i32) }
-    if n < 1i32 { return .None }
-    let v: f64 = buf.vals[0]
-    if !(v >= 0.0) || v == 1.0 / 0.0 { return .None }
-    .Some(v)
+    valid_loadavg(n, buf.vals[0])
 }
 
 /// Parses a single `/proc/self/status` `VmHWM:` line (in KiB) into bytes.

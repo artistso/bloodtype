@@ -1,0 +1,73 @@
+name: Artistso Bionic optional libc
+on:
+  push:
+    branches: ['cursor/dot-bionic-optional-libc-20261228']
+    paths: ['std/perf.blood', 'std/perf_tests.blood', 'std/rt/libc.blood', 'std/sys/fs/os.blood', 'std/sys/fs/os_optional_tests.blood', 'tools/android-optional-libc-probe.blood', '.github/workflows/artistso-bionic-optional-libc.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install checksum-pinned Blood 0.0.24 seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood-0.0.24-linux-x86_64.tar.gz"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 20 --max-time 90 \
+            --output "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/blood-0.0.24"
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain" --no-same-owner --no-same-permissions
+          chmod +x "$toolchain/blood"
+          BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Native regression and Android API 28 cross-link
+        shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+          BLOOD_CALLS: 'off'
+          BLOOD_STD_STORE: '0'
+          BLOOD_JOBS: '2'
+          BLOOD_THREADS: '2'
+        run: |
+          set -euo pipefail
+          receipt="$GITHUB_WORKSPACE/bionic-optional-libc-receipt"
+          mkdir -p "$receipt"
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/bootstrap-ws"
+          cp tools/android-optional-libc-probe.blood "$RUNNER_TEMP/bootstrap-ws/compiler/drive_core/toolchain/android_optional_libc_probe.blood"
+          cd "$RUNNER_TEMP/bootstrap-ws"
+          db="$RUNNER_TEMP/bionic-test-db"
+          for selector in "optional Linux load average" "host_loadavg_1m returns"; do
+            blood --db "$db" test -k "$selector" std/perf_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          done
+          blood --db "$db" test -k "optional Linux range copy" std/sys/fs/os_optional_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          blood --db "$db" test -k "copy_file_range_all falls back" std/sys/fs/os_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          blood --db "$db" test -k "Fs.copy_file copies Linux virtual" std/sys/fs/os_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          test "$(grep -Ec 'picked=1 executed=1 passed=1 failed=0' "$receipt/native.log")" -eq 5
+          export ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/27.3.13750724"
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          blood --db "$db" build blood.drive_core.android_optional_libc_probe_main --target android-arm64 -o "$receipt/probe-aarch64" 2>&1 | tee "$receipt/cross-link.log"
+          readelf -h "$receipt/probe-aarch64" | tee "$receipt/header.txt"
+          readelf --dyn-syms --wide "$receipt/probe-aarch64" | tee "$receipt/dyn-syms.txt"
+          grep -Eq 'Machine:.*AArch64' "$receipt/header.txt"
+          grep -Eq 'Type:.*DYN' "$receipt/header.txt"
+          grep -E 'UND[[:space:]]+dlsym(@|$)' "$receipt/dyn-syms.txt"
+          ! grep -E 'UND[[:space:]]+(getloadavg|copy_file_range)(@|$)' "$receipt/dyn-syms.txt"
+          sha256sum "$receipt/probe-aarch64" | tee "$receipt/sha256.txt"
+      - name: Preserve receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bionic-optional-libc-receipt
+          path: bionic-optional-libc-receipt/
+          if-no-files-found: warn
+          retention-days: 14

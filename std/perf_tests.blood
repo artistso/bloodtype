@@ -671,9 +671,19 @@ test "host_loadavg_1m returns a non-negative finite load average on POSIX" {
         let got: Option<f64> = provide { std.os.Libc } { std.perf.host_loadavg_1m() };
         match got {
             Option.Some(value) => assert value >= 0.0 && value < 1.0 / 0.0,
-            Option.None => assert false,
+            Option.None => assert std.os.linux() && linux_loadavg_symbol() == 0u64,
         }
     }
+}
+
+test "optional Linux load average reports absence without calling a null symbol" {
+    assert linux_loadavg_from_symbol(0u64) is .None
+    assert valid_loadavg(-1i32, 3.0) is .None
+    assert valid_loadavg(0i32, 3.0) is .None
+    assert valid_loadavg(1i32, -1.0) is .None
+    assert valid_loadavg(1i32, 1.0 / 0.0) is .None
+    assert valid_loadavg(1i32, 0.0 / 0.0) is .None
+    assert valid_loadavg(1i32, 3.0) == .Some(3.0)
 }
 
 test "scale_perf_delta scales multiplexed counters and rejects unscheduled dr == 0" {

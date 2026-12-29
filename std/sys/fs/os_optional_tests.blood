@@ -1,0 +1,28 @@
+/// Tests of optional Linux-family copy acceleration and unavailable-symbol semantics.
+namespace std;
+
+test "optional Linux range copy leaves descriptors untouched when symbol is absent" {
+    if !std.os.linux() { return }
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        let td = std.r#test.TempDir.with_prefix("fs_copy_range_absent")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let base = std.r#test.TempDir.path(td)
+        let flavor = std.path.host_flavor()
+        let src = std.path.join_in(flavor, base, "input")
+        let dst = std.path.join_in(flavor, base, "output")
+        std.sys.Fs.write(src, [1u8, 2u8, 3u8])?
+        std.sys.Fs.write(dst, [7u8, 8u8])?
+        let src_fd = std.os.open(src, std.os.O_RDONLY, 0)?
+        defer std.os.close_quiet(move src_fd)
+        let dst_fd = std.os.open(dst, std.os.O_RDWR, 0)?
+        defer std.os.close_quiet(move dst_fd)
+        assert copy_range_from_symbol(0u64, src_fd, dst_fd)? is .None
+        let src_head: [u8; 1] = [0]
+        let dst_head: [u8; 1] = [0]
+        assert std.os.read(src_fd, mut src_head)? == 1
+        assert std.os.read(dst_fd, mut dst_head)? == 1
+        assert src_head[0] == 1u8 && dst_head[0] == 7u8
+        let after = std.sys.Fs.read(dst)?
+        assert after.len() == 2u64 && after[0] == 7u8 && after[1] == 8u8
+    }
+}

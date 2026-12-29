@@ -807,6 +807,20 @@ priv fn std.sys.linux_symbol(name: str) -> u64 {
     std.rt.rt_dlsym_optional(LINUX_RTLD_DEFAULT, name)
 }
 
+/// Optional Linux-family kernel-copy acceleration. This stays private to std, and callers
+/// use the existing streaming fallback when the libc entry point is unavailable.
+priv fn std.linux_copy_range_symbol() -> u64 {
+    if !std.os.linux() { return 0u64 }
+    std.rt.rt_dlsym_optional(LINUX_RTLD_DEFAULT, "copy_file_range")
+}
+
+/// Optional Linux-family libc load average for std.perf; private, fixed-name lookup
+/// with the same dlerror cleanup as the remaining optional Linux entry points.
+priv fn std.perf.linux_loadavg_symbol() -> u64 {
+    if !std.os.linux() { return 0u64 }
+    std.rt.rt_dlsym_optional(LINUX_RTLD_DEFAULT, "getloadavg")
+}
+
 /// [[rt_linux_lib_symbol]] for `std.sys`: looks up `name` inside an already-loaded Linux shared
 /// object `soname` and its `DT_NEEDED` tree (ignoring symbols interposed by the main executable
 /// or unrelated libraries). Treat a non-zero result as a presence check only (never invoke the
