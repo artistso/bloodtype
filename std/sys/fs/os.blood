@@ -1336,7 +1336,7 @@ pub fn std.os.clone_file_fd_to_path(src_fd: std.os.Fd, dst_path: str) -> bool ne
 /// without the optional symbol (including Bionic before API 34) answer `None` at once.
 pub fn std.os.copy_file_range_all(src_fd: std.os.Fd, dst_fd: std.os.Fd) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno } {
     if !std.os.linux() { return .None }
-    copy_range_from_symbol(linux_copy_range_symbol(), src_fd, dst_fd)
+    copy_range_from_symbol(linux_copy_range_symbol(), src_fd, dst_fd)?
 }
 
 priv fn copy_range_from_symbol(fp: u64, src_fd: std.os.Fd, dst_fd: std.os.Fd) -> Option<u64> fails { std.os.Errno } {
