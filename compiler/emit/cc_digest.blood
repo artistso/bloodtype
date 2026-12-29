@@ -160,6 +160,10 @@ priv fn emit_cc_digest_libllvm(cc_path: str, target: str, purpose: blood.drive_c
 }
 
 priv fn emit_cc_digest_libllvm_with(cc_path: str, target: str, purpose: blood.drive_core.EmitPurpose, opt: Option<blood.drive_core.OptLevel>) -> Option<CcDigestInfo> needs { std.os.Libc } {
+    // A Bionic/unknown Linux loader cannot prove the identity of a dynamically loaded libLLVM.
+    // Decline before choosing a libLLVM cache identity; the ordinary Clang path still verifies
+    // its toolchain and reports a real failure if no compatible compiler is available.
+    if libllvm_linux_loader_fault() is .Some { return .None }
     let .Some(loc) = libllvm_locate() else { return Option<CcDigestInfo>.None }
     let .Some(content) = tool_content(emit_toolchain_cache_dir(), loc.path, "libllvm") else { return .None }
     let norm = cc_target_normalized(target)

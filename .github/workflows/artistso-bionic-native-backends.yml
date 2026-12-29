@@ -1,0 +1,75 @@
+name: Artistso Bionic native backend preflight
+on:
+  push:
+    branches: ['cursor/dot-bionic-native-backends-20261228']
+    paths: ['compiler/dev_x64/arena.blood', 'compiler/dev_x64/arena_tests.blood', 'compiler/emit/libllvm/**', 'compiler/emit/libllvm_tests.blood', 'compiler/emit/cc_digest.blood', 'std/rt/linux_sigaction.blood', 'std/rt/thread_tests.blood', 'tools/android-native-backend-probe.blood', '.github/workflows/artistso-bionic-native-backends.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install checksum-pinned Blood 0.0.24 seed
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood-0.0.24-linux-x86_64.tar.gz"
+          curl -q --proto '=https' --tlsv1.2 --fail --location --retry 2 --connect-timeout 20 --max-time 90 \
+            --output "$archive" https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+          echo "e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94  $archive" | sha256sum --check
+          toolchain="$RUNNER_TEMP/blood-0.0.24"
+          mkdir "$toolchain"
+          tar --extract --gzip --file "$archive" --directory "$toolchain" --no-same-owner --no-same-permissions
+          chmod +x "$toolchain/blood"
+          BLOOD_TOOLCHAIN=local BLOOD_TOOLCHAIN_AUTO=0 BLOOD_CALLS=off "$toolchain/blood" --version
+          echo "$toolchain" >> "$GITHUB_PATH"
+      - name: Verify native backend behavior and four-symbol Android API 28 cross-link
+        shell: bash
+        env:
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+          BLOOD_CALLS: 'off'
+          BLOOD_STD_STORE: '0'
+          BLOOD_JOBS: '2'
+          BLOOD_THREADS: '2'
+        run: |
+          set -euo pipefail
+          receipt="$GITHUB_WORKSPACE/bionic-native-backend-receipt"
+          mkdir -p "$receipt"
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/bootstrap-ws"
+          cp tools/android-optional-libc-probe.blood "$RUNNER_TEMP/bootstrap-ws/compiler/drive_core/toolchain/android_optional_libc_probe.blood"
+          cp tools/android-native-backend-probe.blood "$RUNNER_TEMP/bootstrap-ws/compiler/dev_x64/android_native_backend_probe.blood"
+          cd "$RUNNER_TEMP/bootstrap-ws"
+          db="$RUNNER_TEMP/bionic-test-db"
+          blood --db "$db" test -k "Linux stack-minimum sysconf key" std/rt/thread_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          for selector in "optional memfd entry" "optional memfd opens" "a relocated SysV call writes hello"; do
+            blood --db "$db" test -k "$selector" compiler/dev_x64/arena_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          done
+          for selector in "optional Linux dlinfo refuses" "optional Linux dlinfo preserves" "libllvm_load rejects an externally loaded wrapper"; do
+            blood --db "$db" test -k "$selector" compiler/emit/libllvm_tests.blood 2>&1 | tee -a "$receipt/native.log"
+          done
+          test "$(grep -Ec 'picked=1 executed=1 passed=1 failed=0' "$receipt/native.log")" -eq 7
+          export ANDROID_NDK_HOME="${ANDROID_HOME:?}/ndk/27.3.13750724"
+          test -x "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          blood --db "$db" build blood.dev_x64.android_native_backend_probe_main --target android-arm64 -o "$receipt/probe-aarch64" 2>&1 | tee "$receipt/cross-link.log"
+          readelf -h "$receipt/probe-aarch64" | tee "$receipt/header.txt"
+          readelf --dyn-syms --wide "$receipt/probe-aarch64" | tee "$receipt/dyn-syms.txt"
+          grep -Eq 'Machine:.*AArch64' "$receipt/header.txt"
+          grep -Eq 'Type:.*DYN' "$receipt/header.txt"
+          grep -E 'UND[[:space:]]+dlsym(@|$)' "$receipt/dyn-syms.txt"
+          ! grep -E 'UND[[:space:]]+(getloadavg|copy_file_range|memfd_create|dlinfo)(@|$)' "$receipt/dyn-syms.txt"
+          sha256sum "$receipt/probe-aarch64" | tee "$receipt/sha256.txt"
+      - name: Preserve receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bionic-native-backend-receipt
+          path: bionic-native-backend-receipt/
+          if-no-files-found: warn
+          retention-days: 14

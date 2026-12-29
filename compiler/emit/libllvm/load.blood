@@ -227,6 +227,7 @@ pub fn libllvm_load() -> Llvm needs { std.os.Libc } fails { LlvmFault } {
     if (entry_bits & LIBLLVM_LOAD_POISONED) != 0u32 {
         fail LlvmFault { msg: LIBLLVM_POISONED_MSG }
     }
+    if libllvm_linux_loader_fault() is .Some(err) { fail err }
     let located = match libllvm_locate() {
         Option.Some(value) => value
         Option.None => {

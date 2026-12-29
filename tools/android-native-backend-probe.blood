@@ -1,0 +1,19 @@
+/// Android-only smoke fixture. Directly reaches real JIT/LibLLVM preflights, then the
+/// earlier optional libc copy/load probe. Supply two isolated fixture paths; no real
+/// host JIT or LLVM module is needed or expected on Android.
+namespace blood.dev_x64;
+
+pub fn android_native_backend_probe_main() -> u8 {
+    let backing = provide { JitSys } { try memfd() }
+    let .Err(jit_fault) = backing else {
+        if backing is .Ok(fd) { provide { JitSys } { let _ = JitSys.close(fd) } }
+        return 3u8
+    }
+    let loaded = provide { std.os.Libc } { try blood.emit.libllvm_load() }
+    let .Err(llvm_fault) = loaded else { return 4u8 }
+    provide { std.sys.Host } {
+        std.sys.Stdio.eprintln(jit_fault.reason)
+        std.sys.Stdio.eprintln(llvm_fault.msg)
+    }
+    blood.drive_core.android_optional_libc_probe_main()
+}

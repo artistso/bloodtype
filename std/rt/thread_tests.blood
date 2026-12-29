@@ -584,6 +584,7 @@ priv fn thread_test_check_linux_stack_min_child() -> u8 {
     let tag = linux_sigaction_abi()
     if tag == LINUX_SA_ABI_UNKNOWN { return 2 }
     if linux_sigaction_abi_load() != tag { return 3 }
+    if std.rt.linux_uses_glibc_sigaction_layout() != (tag == LINUX_SA_ABI_GLIBC) { return 9 }
     let .Some(key) = thread_linux_stack_min_key(tag) else { return 4 }
     let sys_raw = provide { ThreadSys } { ThreadSys.config(key) }
     // musl reports PTHREAD_STACK_MIN = 2048, below Blood's 16 KiB floor; require only a positive
@@ -597,7 +598,7 @@ priv fn thread_test_check_linux_stack_min_child() -> u8 {
     let .Some(resolved) = thread_resolve_stack_bytes(.Some(1)) else { return 6 }
     if resolved < sys_raw.to_u64() || resolved < arch_min { return 7 }
     atomic_store_at(slot, LINUX_SA_ABI_BIONIC, .Release)
-    if linux_sigaction_abi() != LINUX_SA_ABI_BIONIC { return 8 }
+    if linux_sigaction_abi() != LINUX_SA_ABI_BIONIC || std.rt.linux_uses_glibc_sigaction_layout() { return 8 }
     0
 }
 

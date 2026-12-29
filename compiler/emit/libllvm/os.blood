@@ -45,6 +45,7 @@ priv extern service LibllvmOs {
     fn dlopen(path: str, flags: i32) -> u64 = "dlopen";
     fn dlclose(handle: u64) -> i32 = "dlclose";
     fn dlsym(handle: u64, name: str) -> u64 = "dlsym";
+    fn dlerror() -> u64 = "dlerror";
     fn dladdr(addr: u64, mut info: LibllvmDlInfo) -> i32 = "dladdr";
 }
 
@@ -54,7 +55,7 @@ priv extern service LibllvmOs {
 @target(os: "linux")
 priv extern service LibllvmLinuxOs {
     fn dup3(oldfd: i32, newfd: i32, flags: i32) -> i32 fails { std.os.Errno } = "dup3";
-    fn dlinfo(handle: u64, request: i32, mut info: u64) -> i32 = "dlinfo";
+    @indirect fn call_dlinfo(fp: u64, handle: u64, request: i32, mut info: u64) -> i32;
 }
 
 /// The kernel32 calls `libllvm` loads `LLVM-C.dll` through on Windows (infallible: Win32 reports
@@ -243,13 +244,45 @@ priv fn libllvm_posix_symbol_info(addr: u64) -> Option<(str, u64)> {
     }
 }
 
+/// Reject Bionic and unclassified Linux hosts before even looking up a loader symbol. A
+/// glibc/musl sigaction layout alone is not a loader identity proof; the caller still requires
+/// the actual dlinfo function, link-map base, and existing mapped-file/symbol-owner checks.
+priv fn libllvm_linux_dlinfo_symbol_with(layout_ok: bool, lookup: () -> u64) -> u64 {
+    if !layout_ok { 0u64 } else { lookup() }
+}
+
+priv fn libllvm_linux_dlinfo_symbol() -> u64 {
+    if !std.os.linux() { return 0u64 }
+    libllvm_linux_dlinfo_symbol_with(std.rt.linux_uses_glibc_sigaction_layout(), { =>
+        provide { LibllvmOs } {
+            let fp = LibllvmOs.dlsym(0u64, "dlinfo")
+            if fp == 0u64 { let _ = LibllvmOs.dlerror() }
+            fp
+        }
+    })
+}
+
+/// A clean, pre-open refusal. Do not load a module on Bionic or an unknown Linux loader,
+/// because the existing defining-image verification needs RTLD_DI_LINKMAP.
+priv fn libllvm_linux_loader_fault() -> Option<LlvmFault> {
+    if std.os.linux() && libllvm_linux_dlinfo_symbol() == 0u64 {
+        .Some(LlvmFault { msg: "in-process libLLVM requires a recognized non-Bionic Linux ABI and dlinfo(RTLD_DI_LINKMAP); use a compatible external Clang toolchain" })
+    } else {
+        .None
+    }
+}
+
 /// Load base (`struct link_map::l_addr`, offset 0) of Linux `dlopen` handle `handle` via
 /// `dlinfo(handle, RTLD_DI_LINKMAP, &lm)`, or `None` off Linux, on failure, or on a null/zero base.
 priv fn libllvm_linux_handle_base(handle: u64) -> Option<u64> {
-    if std.os.linux() {
-        if handle == 0u64 { return Option.None }
+    if handle == 0u64 { return Option.None }
+    libllvm_linux_handle_base_from_symbol(libllvm_linux_dlinfo_symbol(), handle)
+}
+
+priv fn libllvm_linux_handle_base_from_symbol(fp: u64, handle: u64) -> Option<u64> {
+    if std.os.linux() && fp != 0u64 && handle != 0u64 {
         let lm: u64 = 0u64
-        let rc: i32 = provide { LibllvmLinuxOs } { LibllvmLinuxOs.dlinfo(handle, LIBLLVM_RTLD_DI_LINKMAP, mut lm) }
+        let rc: i32 = provide { LibllvmLinuxOs } { LibllvmLinuxOs.call_dlinfo(fp, handle, LIBLLVM_RTLD_DI_LINKMAP, mut lm) }
         if rc != 0i32 || lm == 0u64 { return Option.None }
         let laddr: u64 = std.rt.atomic_load_at<u64>(lm, std.sync.Ordering.Relaxed)
         if laddr == 0u64 { Option.None } else { Option.Some(laddr) }
@@ -511,6 +544,9 @@ priv fn libllvm_win_open_first(path: str) -> LibllvmOpenAttempt needs { std.os.L
 priv fn libllvm_posix_open_first(path: str) -> LibllvmOpenAttempt needs { std.os.Libc } {
     if std.os.target() == std.os.Os.Windows {
         return LibllvmOpenAttempt.FailedClean { err: LlvmFault { msg: "dlopen refused $path" } }
+    }
+    if libllvm_linux_loader_fault() is .Some(err) {
+        return LibllvmOpenAttempt.FailedClean { err }
     }
     let fd: std.os.Fd = try {
         std.os.open(path, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?

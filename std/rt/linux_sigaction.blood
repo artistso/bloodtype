@@ -160,6 +160,13 @@ priv fn linux_sigaction_abi() -> u32 {
     tag
 }
 
+/// Whether the live Linux host has the glibc/musl LP64 sigaction layout, as opposed to Bionic
+/// or an unclassified host. This is not proof of any other libc feature: backends that also
+/// depend on GNU/Linux loader or executable-memory behavior must check their own prerequisites.
+pub fn std.rt.linux_uses_glibc_sigaction_layout() -> bool {
+    linux_sigaction_abi() == LINUX_SA_ABI_GLIBC
+}
+
 /// Shared probe-and-dispatch state machine for Linux `sigaction(2)`.
 /// When `cache == LINUX_SA_ABI_UNKNOWN`, queries immutable `SIGKILL` through `raw` to distinguish
 /// glibc/musl from Bionic LP64; if the probe fails, returns `-1` immediately (leaving `cache`

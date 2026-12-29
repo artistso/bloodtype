@@ -32,6 +32,22 @@ fn test_increment(move padding: Vec<u8>) -> blood.dev.DevUnit {
     blood.dev.DevUnit { entry: test_entry(1), code }
 }
 
+test "optional memfd entry rejects absence without calling a null address" {
+    provide { JitSys } {
+        let result = try memfd_from_symbol(0u64)
+        assert result is .Err(fault) && fault.reason.contains("memfd_create unavailable")
+    }
+}
+
+test "optional memfd opens and closes a real backing on supported Linux x86-64" {
+    if !supported() { return }
+    provide { JitSys } {
+        let fd = memfd()?
+        assert fd >= 0i32
+        assert JitSys.close(fd) == 0i32
+    }
+}
+
 test "a relocated SysV call writes hello through libc and returns the byte count" {
     if !std.os.linux() || !supported() { return }
     let arena = open_arena(0)?

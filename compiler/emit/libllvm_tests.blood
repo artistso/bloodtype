@@ -1061,6 +1061,33 @@ test "libllvm identity matching and dotless relative Windows PATH guard" {
     }
 }
 
+test "optional Linux dlinfo refuses unknown or Bionic layouts and missing symbols" {
+    let probes: u64 = 0u64
+    assert libllvm_linux_dlinfo_symbol_with(false, { => probes = probes + 1; 1u64 }) == 0u64
+    assert probes == 0u64
+    assert libllvm_linux_dlinfo_symbol_with(true, { => probes = probes + 1; 0u64 }) == 0u64
+    assert probes == 1u64
+    assert libllvm_linux_dlinfo_symbol_with(true, { => 7u64 }) == 7u64
+    assert libllvm_linux_handle_base_from_symbol(0u64, 1u64) is .None
+    assert libllvm_linux_handle_base_from_symbol(1u64, 0u64) is .None
+}
+
+test "optional Linux dlinfo preserves actual link-map defining-image verification" {
+    if !std.os.linux() || !std.rt.linux_uses_glibc_sigaction_layout() { return }
+    if libllvm_linux_dlinfo_symbol() == 0u64 {
+        assert libllvm_linux_loader_fault() is .Some
+        return
+    }
+    let sym = provide { LibllvmOs } { LibllvmOs.dlsym(0u64, "getpid") }
+    let .Some((path, base)) = libllvm_posix_symbol_info(sym) else { assert false; return }
+    let handle = provide { LibllvmOs } { LibllvmOs.dlopen(path, LIBLLVM_RTLD_NOW | libllvm_rtld_noload()) }
+    assert handle != 0u64
+    defer { provide { LibllvmOs } { let _ = LibllvmOs.dlclose(handle) } }
+    assert base != 0u64 && libllvm_linux_owns_fbase(handle, base)
+    assert !libllvm_linux_owns_fbase(handle, base + 1u64)
+    assert libllvm_linux_loader_fault() is .None
+}
+
 /// Retargeting a symlink (or replacing the file behind the path passed to the first `libllvm_load`)
 /// must fail closed on the second load rather than re-statting `dladdr`'s filename and matching
 /// the replacement against itself.
