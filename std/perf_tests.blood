@@ -673,6 +673,8 @@ test "host_loadavg_1m returns a non-negative finite load average on POSIX" {
             Option.Some(value) => assert value >= 0.0 && value < 1.0 / 0.0,
             Option.None => assert std.os.linux() && linux_loadavg_symbol() == 0u64,
         }
+    } else {
+        assert (provide { std.os.Libc } { std.perf.host_loadavg_1m() }) is .None
     }
 }
 
